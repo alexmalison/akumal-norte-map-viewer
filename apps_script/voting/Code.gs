@@ -15,6 +15,53 @@ const HEADERS = ['Timestamp UTC', 'Proposal', 'Version', 'Lot key', 'Representat
 const BARRIER_PROPOSAL = 'Funding Proposal (Only Barrier)';
 const ACTIVITY_HEADERS = ['Timestamp UTC', 'Proposal', 'Version', 'Lot key', 'Representative name', 'Activity', 'Comments', 'Activity ID', 'Email address'];
 const FEEDBACK_EVENTS = ['vote_incomplete', 'no_vote_comment', 'incomplete_vote_comment'];
+const SURVEY_SHEET = 'Funding Survey Results';
+const SURVEY_HEADERS = ['Timestamp UTC', 'Lot key', 'Survey result', 'Change ID'];
+
+function surveySheet(book, create = false) {
+  const sheet = book.getSheetByName(SURVEY_SHEET) || (create ? book.insertSheet(SURVEY_SHEET) : null);
+  if (!sheet || (!create && sheet.getLastRow() === 0)) return null;
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, SURVEY_HEADERS.length).setValues([SURVEY_HEADERS]);
+    sheet.setFrozenRows(1);
+  }
+  const headers = sheet.getRange(1, 1, 1, SURVEY_HEADERS.length).getValues()[0];
+  if (SURVEY_HEADERS.some((value, index) => headers[index] !== value)) throw new Error('Survey sheet headers have changed');
+  return sheet;
+}
+function readSurvey(book) {
+  const sheet = surveySheet(book);
+  const results = {};
+  let updatedAt = null;
+  const count = sheet ? sheet.getLastRow() - 1 : 0;
+  if (count > 0) sheet.getRange(2, 1, count, SURVEY_HEADERS.length).getValues().forEach(([timestamp, payer, result]) => {
+    if (ELIGIBLE.has(payer) && ['yes', 'no'].includes(result)) {
+      results[payer] = result;
+      updatedAt = String(timestamp);
+    }
+  });
+  return { ok: true, results, updatedAt };
+}
+function saveSurvey(data) {
+  if (!ELIGIBLE.has(data.payer)) throw new Error('Unknown survey lot');
+  if (!['yes', 'no'].includes(data.result)) throw new Error('Choose Yes or No');
+  if (typeof data.changeId !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(data.changeId)) throw new Error('Invalid change ID');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const book = votingBook();
+    const sheet = surveySheet(book, true);
+    const count = sheet.getLastRow() - 1;
+    const previous = count > 0 ? sheet.getRange(2, 1, count, SURVEY_HEADERS.length).getValues()
+      .find(row => row[3] === data.changeId) : null;
+    if (previous && (previous[1] !== data.payer || previous[2] !== data.result)) throw new Error('Change ID already used for a different submission');
+    if (!previous) sheet.getRange(sheet.getLastRow() + 1, 1, 1, SURVEY_HEADERS.length).setNumberFormat('@')
+      .setValues([[new Date().toISOString(), data.payer, data.result, data.changeId]]);
+    SpreadsheetApp.flush();
+    // A retry must return the latest state, even if another visitor changed the lot afterward.
+    return { ok: true, survey: { payer: data.payer, result: readSurvey(book).results[data.payer] || 'no' } };
+  } finally { lock.releaseLock(); }
+}
 
 function votingBook() {
   const id = PropertiesService.getScriptProperties().getProperty('VOTING_SPREADSHEET_ID');
@@ -101,8 +148,11 @@ function doGet(e) {
         votes[proposal][payer] = vote; // Latest append wins; every prior ballot stays in the sheet.
       }
     });
-    payload = { ok: true, request, generatedAt: new Date().toISOString(), proposals: PROPOSALS, votes,
-      features: { barrierFollowUp: true, voteEmail: true } };
+    let survey;
+    try { survey = readSurvey(votingBook()); }
+    catch (error) { survey = { ok: false, error: String(error.message || error) }; }
+    payload = { ok: true, request, generatedAt: new Date().toISOString(), proposals: PROPOSALS, votes, survey,
+      features: { barrierFollowUp: true, voteEmail: true, fundingSurvey: true } };
   } catch (error) { payload = { ok: false, request, error: String(error.message || error) }; }
   // Fixed callback, JSON-encoded request value, read-only and non-sensitive output.
   const json = JSON.stringify(payload).replace(/</g, '\\u003c');
@@ -115,6 +165,7 @@ function doPost(e) {
     if (typeof body !== 'string' || body.length > 16000) throw new Error('Invalid submission');
     const data = JSON.parse(body);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid submission');
+    if (data.action === 'survey') return jsonOutput(saveSurvey(data));
     if (!Object.prototype.hasOwnProperty.call(PROPOSALS, data.proposal)) throw new Error('Unknown proposal');
     if (data.version !== PROPOSALS[data.proposal].version) throw new Error('Proposal version changed. Refresh before voting.');
     if (!ELIGIBLE.has(data.payer)) throw new Error('Unknown lot');

@@ -64,6 +64,33 @@ assert.deepEqual(oldActivity[1], historicalActivity);
 assert.equal(oldActivity[2][8], '');
 sheets.clear();
 storage.initializeVotingSheet();
+// Survey changes use their own persistent sheet and never append or replace funding ballots.
+assert.equal(publicFeed().features.fundingSurvey, true);
+assert.deepEqual(publicFeed().survey.results, {});
+assert.equal(sheets.has('Funding Survey Results'), false);
+const surveyChange = { action: 'survey', payer: 'lot:F24', result: 'yes', changeId: 'survey-change-one' };
+assert.equal(submitStorage(surveyChange).ok, true);
+assert.equal(publicFeed().survey.results['lot:F24'], 'yes');
+assert.equal(sheets.get('Votes').rows.length, 1);
+assert.equal(sheets.has('Activity'), false);
+assert.equal(submitStorage(surveyChange).ok, true);
+assert.equal(sheets.get('Funding Survey Results').rows.length, 2);
+assert.equal(submitStorage({ ...surveyChange, result: 'no' }).ok, false);
+assert.equal(submitStorage({ ...surveyChange, result: 'no', changeId: 'survey-change-two' }).ok, true);
+assert.equal(publicFeed().survey.results['lot:F24'], 'no');
+assert.equal(submitStorage(surveyChange).survey.result, 'no'); // Retrying an older save returns the current state.
+assert.equal(sheets.get('Funding Survey Results').rows.length, 3);
+for (const change of [{ payer: 'lot:unknown' }, { result: 'pending' }, { changeId: '=unsafe' }, { changeId: '' }]) {
+  assert.equal(submitStorage({ ...surveyChange, ...change }).ok, false);
+}
+const surveyHeader = sheets.get('Funding Survey Results').rows[0][0];
+sheets.get('Funding Survey Results').rows[0][0] = 'Changed header';
+assert.equal(publicFeed().ok, true);
+assert.equal(publicFeed().survey.ok, false); // A survey problem does not break the funding vote feed.
+assert.equal(submitStorage({ ...surveyChange, changeId: 'survey-change-three' }).ok, false);
+sheets.get('Funding Survey Results').rows[0][0] = surveyHeader;
+assert.equal(publicFeed().survey.results['lot:F24'], 'no');
+sheets.delete('Funding Survey Results');
 const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const decode = value => value.replace(/&(amp|lt|gt|quot|#39);/g, (_, c) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[c]);
 const handlers = {};

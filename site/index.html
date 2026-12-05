@@ -18,6 +18,9 @@
     header p { margin: 2px 0 0; font-size: 18px; color: #536372; }
     header .header-instructions { margin-top: 4px; font-size: 14px; }
     .header-instructions a { color: #245c83; }
+    .survey-summary small { display: block; margin-top: 6px; }
+    .survey-summary button { margin-top: 8px; padding: 7px 10px; font: inherit; cursor: pointer; }
+    .leaflet-top.leaflet-left .survey-summary { display: block; pointer-events: auto; }
     .map-tools { margin-top: 8px; padding-top: 6px; border-top: 1px solid #c9d2da; }
     .map-tools summary { cursor: pointer; }
     .map-tools span { display: block; margin-top: 5px; color: #536372; }
@@ -7353,6 +7356,78 @@
     const voteFor = (key, label = selectedContributionSet) => votingFeed?.votes?.[label]?.[key] || 'pending';
     const voteLabel = vote => ({ yes: 'Yes', no: 'No', pending: 'Pending vote' })[vote];
     const barrierOnlyProposalLabel = 'Funding Proposal (Only Barrier)';
+    const surveyViewLabel = 'Funding Survey Results';
+    const isSurveySet = () => selectedContributionSet === surveyViewLabel;
+    const surveySaving = new Set();
+    const surveyRetries = new Map();
+    let surveyError = '';
+    const surveyReady = () => votingFeed?.features?.fundingSurvey === true && votingFeed?.survey?.ok === true;
+    const surveyResult = key => votingFeed?.survey?.results?.[key] === 'yes' ? 'yes' : 'no';
+    const surveyRows = () => fundingProposals.get(barrierOnlyProposalLabel).eligible;
+    function surveyKey(feature) {
+      if (feature.properties.layer !== 'Akumal Norte property Lots') return null;
+      const key = fundingProposals.get(barrierOnlyProposalLabel).donations.get(feature.id)?.payerKey;
+      return key?.startsWith('lot:') ? key : null;
+    }
+    const surveyDisplay = key => surveyReady() ? surveyResult(key).toUpperCase() : 'Not loaded';
+    function surveyTally() {
+      const total = surveyRows().length;
+      const yes = surveyRows().filter(row => surveyResult(row.payerKey) === 'yes').length;
+      return { total, yes, no: total - yes };
+    }
+    function surveySummaryHtml() {
+      const tally = surveyTally();
+      const count = value => surveyReady() ? `${value} (${percent.format(tally.total ? value / tally.total : 0)})` : 'Not loaded';
+      const status = surveyError || (surveySaving.size ? 'Saving survey change…' : votingLoading ? 'Refreshing shared survey results…' :
+        votingError || (surveyReady() ? 'Click a lot to switch YES / NO. Changes are saved for everyone. Auto-refresh every 30 seconds.' :
+          votingFeed?.survey?.error || 'Shared survey results are unavailable. Please try Refresh.'));
+      return '<h2>Funding Survey Results</h2>' + contributorRow('YES', count(tally.yes)) +
+        contributorRow('NO', count(tally.no)) + contributorRow('Total lots', String(tally.total), 'contributor contributor-total') +
+        '<small>Percentages use all survey lots. Duplicate map outlines count once; parks are excluded. Every lot starts at NO.</small>' +
+        `<button type="button" class="survey-refresh"${votingLoading || surveySaving.size ? ' disabled' : ''}>Refresh</button>` +
+        `<small role="status" aria-live="polite">${escapeHtml(status)}</small>`;
+    }
+    function validateSurvey(payload) {
+      if (payload.survey?.ok !== true) return;
+      const results = payload.survey.results;
+      const keys = new Set(surveyRows().map(row => row.payerKey));
+      if (!results || typeof results !== 'object' || Array.isArray(results) ||
+          Object.entries(results).some(([key, value]) => !keys.has(key) || !['yes', 'no'].includes(value))) {
+        // A malformed survey must not interrupt the separate funding ballot results.
+        payload.survey = { ok: false, error: 'Invalid survey results. Please refresh.' };
+      }
+    }
+    async function toggleSurvey(feature) {
+      if (!isSurveySet()) return;
+      const payer = surveyKey(feature);
+      if (!payer || surveySaving.has(payer)) return;
+      if (!surveyReady() || votingError) {
+        surveyError = 'Shared survey results are unavailable. Please refresh before changing a lot.';
+        renderContributors();
+        return;
+      }
+      const result = surveyResult(payer) === 'yes' ? 'no' : 'yes';
+      const previous = surveyRetries.get(payer);
+      const data = previous?.result === result ? previous : { action: 'survey', payer, result, changeId: createActivityId() };
+      surveyRetries.set(payer, data);
+      surveySaving.add(payer);
+      surveyError = '';
+      if (votingLoading) finishVotingRequest(); // Ignore a read started before this write.
+      renderContributors();
+      try {
+        const response = await postVotingData(data);
+        if (response.survey?.payer !== payer || !['yes', 'no'].includes(response.survey.result)) throw new Error('Survey save was not confirmed');
+        votingFeed.survey.results[payer] = response.survey.result;
+        surveyRetries.delete(payer);
+        redrawVoting();
+      } catch (error) {
+        surveyError = `Could not confirm the survey change: ${error.message}. Refresh results or click the lot to retry.`;
+      } finally {
+        surveySaving.delete(payer);
+        if (isSurveySet()) renderContributors();
+        if (!surveySaving.size) loadVotes();
+      }
+    }
     // Keep stable storage keys so renaming the views preserves existing ballots and settings.
     const mapViewNames = {
       'Funding Proposal (Only Barrier)': '2027 Funding Proposal (Barrier Only)',
@@ -7528,11 +7603,11 @@
     let donationPlaceholder = 'Loading…';
     const dataStatus = document.getElementById('data-status');
     function showDonationStatus(message) {
-      const label = isFeesSet() ? 'Fees System 3 reference structure' : isPendingSet() ? 'Contributions' : is2026Set() ? '2026 payments' :
+      const label = isSurveySet() ? 'Shared survey results' : isFeesSet() ? 'Fees System 3 reference structure' : isPendingSet() ? 'Contributions' : is2026Set() ? '2026 payments' :
         isFullSet() ? 'Fees System 3 shares' : 'Detail data';
       dataStatus.textContent = `157 lots · 9 region features · ${label}: ${message}`;
       const legendStatus = document.getElementById('donation-status');
-      if (legendStatus) legendStatus.textContent = isFeesSet() ? 'Zoom in for lot names, categories and relative fee percentages.' : isPendingSet() ? 'Contribution data pending.' :
+      if (legendStatus) legendStatus.textContent = isSurveySet() ? 'Click a lot to switch YES / NO. Survey results are shared and saved.' : isFeesSet() ? 'Zoom in for lot names, categories and relative fee percentages.' : isPendingSet() ? 'Contribution data pending.' :
         isFullSet() ? `${label}: ${message}. Zoom in for lot names and shares. * Lot drawn twice on the map; each shows the full share.` :
         `${label}: ${message}. Zoom in for lot names and totals. * Lot drawn twice on the map; each shows the full total.`;
     }
@@ -7587,6 +7662,14 @@
       onEachFeature: bindFeature
     });
     function lotStyle(feature) {
+      if (isSurveySet()) {
+        const key = surveyKey(feature);
+        const yes = key && surveyReady() && surveyResult(key) === 'yes';
+        return { color: !key || !surveyReady() ? '#64748b' : yes ? '#166534' : '#b91c1c',
+          fillColor: !key || !surveyReady() ? '#cbd5e1' : yes ? '#16a34a' : '#ef4444',
+          weight: 1.5, opacity: .95, fillOpacity: yes ? .75 : .5,
+          dashArray: feature.properties.parentId ? '5 4' : null };
+      }
       if (isFeesSet()) {
         const color = feeGroup(feature).color;
         return { color: '#334155', fillColor: color, weight: 1.5, opacity: .95, fillOpacity: .75,
@@ -7643,9 +7726,11 @@
     }
     function renderFeature(feature, layer) {
       const p = feature.properties;
-      const description = !isFeesSet() && !is2026Set() && !isPendingSet() && !isFullSet() && p.description
+      const description = !isSurveySet() && !isFeesSet() && !is2026Set() && !isPendingSet() && !isFullSet() && p.description
         ? `<div>${escapeHtml(p.description).replace(/\n/g, '<br>')}</div>` : '';
       const isLot = p.layer === 'Akumal Norte property Lots';
+      const survey = isSurveySet() && isLot;
+      const surveyPayer = survey ? surveyKey(feature) : null;
       const detail = isLot ? donations.get(feature.id) : null;
       const popup = layer.getPopup?.();
       if (popup) popup.options.autoPan = !(isFullSet() && detail?.payerKey?.startsWith('lot:'));
@@ -7653,7 +7738,7 @@
       const sharedName = isLot ? sharedNames.get(nameKey(feature)) : null;
       const recordedNames = detail && detail.names.length > 2
         ? `<div><b>Recorded names:</b> ${detail.names.map(escapeHtml).join('; ')}</div>` : '';
-      const donated = isFeesSet() && isLot
+      const donated = survey ? surveyPayer ? `<div><b>Survey result:</b> ${surveyDisplay(surveyPayer)}</div><small>Click this lot to switch between YES and NO. Saved for everyone.</small>` : '<div>Not counted in the survey (no voting lot).</div>' : isFeesSet() && isLot
         ? `<div><b>Category:</b> ${escapeHtml(feeGroup(feature).label)}</div><div><b>Relative fee:</b> ${percent.format(feeGroup(feature).reference)}</div>`
         : detail
         ? `<div><b>${is2026Set() ? 'Paid' : isFullSet() ? 'Share' : 'Donated'}:</b> ${currency.format(detail.amount)}${detail.shared ? ' *' : ''}</div>` +
@@ -7672,7 +7757,7 @@
         (isLot && canEdit ? `<form class="edit-lot-name" data-lot-id="${escapeHtml(feature.id)}"><input aria-label="Shared lot name" maxlength="120" value="${escapeHtml(sharedName || '')}" placeholder="Shared lot name"><button type="submit">Save name</button><button type="button" class="clear-lot-name">Clear name</button><small class="edit-lot-status" aria-live="polite"></small></form>` : ''));
       layer.setTooltipContent(isLot
         ? `${escapeHtml(id || p.name)} · ${escapeHtml(sharedName || detail?.name || p.name)}` +
-          (isFeesSet() ? ` · ${escapeHtml(feeGroup(feature).label)} · ${percent.format(feeGroup(feature).reference)}` :
+          (survey ? surveyPayer ? ` · Survey result: ${surveyDisplay(surveyPayer)}` : ' · Not counted in survey' : isFeesSet() ? ` · ${escapeHtml(feeGroup(feature).label)} · ${percent.format(feeGroup(feature).reference)}` :
             isFullSet() && detail && voteFor(detail.payerKey) === 'pending' && Number.isFinite(detail.contributionAsk)
               ? ` · Contribution ask: ${currency.format(detail.contributionAsk)} / year`
               : detail ? ` · ${currency.format(detail.amount)}` : '')
@@ -7683,7 +7768,8 @@
       layer.bindTooltip('', { sticky: true });
       renderFeature(feature, layer);
       layer.on('click', () => {
-        if (isFullSet()) openVotingBallot(feature.id);
+        if (isSurveySet()) void toggleSurvey(feature);
+        else if (isFullSet()) openVotingBallot(feature.id);
       });
     }
     for (const feature of lotFeatures) {
@@ -7855,6 +7941,7 @@
         if (!map.hasLayer(lots)) lots.addTo(map);
         map.closePopup();
         map.fitBounds(layer.getBounds(), { maxZoom: 18, animate: false });
+        if (isSurveySet()) { layer.openPopup(); void toggleSurvey(layer.feature); return; }
         if (openVotingBallot(layer.feature.id)) return;
         document.body.classList.add('lot-browser-focus');
         map.once('popupclose', () => document.body.classList.remove('lot-browser-focus'));
@@ -7887,7 +7974,7 @@
         return {
           layer,
           name: sharedNames.get(nameKey(feature)) || detail?.name || feature.properties.name,
-          amount: otherAmount ?? detail?.amount,
+          amount: isSurveySet() ? surveyResult(surveyKey(feature)) === 'yes' ? 1 : 0 : otherAmount ?? detail?.amount,
           amountSuffix: detail?.shared ? '*' : '',
           note: (code ? `Lot ${code}` : feature.properties.name) +
             (isFeesSet() ? ` · ${feeGroup(feature).label}` : mappedOther ? ' · Other contributor' : ''),
@@ -7915,11 +8002,11 @@
       if (!activeProposal()?.notifyChanges) detailsBox.querySelector('.proposal-email-status').textContent = '';
       detailsBox.querySelector('.lot-browser-header h2').textContent =
         `Lots & other contributors (${entries.length})`;
-      detailsBox.querySelector('option[value="amount"]').textContent = isFeesSet() ? 'Relative fee (highest first)' : 'Contribution (highest first)';
+      detailsBox.querySelector('option[value="amount"]').textContent = isSurveySet() ? 'Survey result (YES first)' : isFeesSet() ? 'Relative fee (highest first)' : 'Contribution (highest first)';
       detailsBox.querySelector('#lot-browser-sort').value = lotBrowserSort;
       detailsBox.querySelector('.lot-browser-rows').innerHTML = entries.map(entry => {
         const paying = !entry.payerKey || activeProposal().included(entry.payerKey);
-        const amount = isFeesSet() ? percent.format(entry.feeReference) : !paying ? 'Not charged' : entry.amount == null
+        const amount = isSurveySet() ? surveyKey(entry.layer.feature) ? surveyDisplay(surveyKey(entry.layer.feature)) : 'Not counted' : isFeesSet() ? percent.format(entry.feeReference) : !paying ? 'Not charged' : entry.amount == null
           ? donationDataReady ? is2026Set() ? 'No 2026 record' : isFullSet() ? 'No share' : 'No Detail record' : donationPlaceholder
           : currency.format(entry.amount) + (entry.amountSuffix || '');
         const content = `<b>${escapeHtml(entry.name)}</b><strong>${escapeHtml(votingMode() && !entry.other ? voteLabel(voteFor(entry.payerKey)) : amount)}</strong>` +
@@ -8021,7 +8108,7 @@
       lots.eachLayer(layer => {
         const lotNumber = lotId(layer.feature.properties.name);
         if (!lotNumber && !isFeesSet()) return;
-        const id = showLotNumbers ? (lotNumber || '') : '';
+        const id = isSurveySet() ? `Lot ${lotNumber}` : showLotNumbers ? (lotNumber || '') : '';
         const donation = donations.get(layer.feature.id);
         const bounds = layer.getBounds();
         const northWest = map.latLngToLayerPoint(bounds.getNorthWest());
@@ -8030,13 +8117,16 @@
         const height = Math.max(1, southEast.y - northWest.y);
         // Unchecked Funding Proposal contributors are not charged, so their lots show no amount.
         const charged = donation && !(isFullSet() && !activeProposal().included(donation.payerKey));
-        const amount = votingMode() ?
+        const amount = isSurveySet() ? `Survey result: ${surveyDisplay(surveyKey(layer.feature))}` : votingMode() ?
           (Number.isFinite(donation?.contributionAsk) ? `${currency.format(donation.contributionAsk)} · ` : '') + voteLabel(voteFor(donation?.payerKey)) :
           charged ? currency.format(donation.amount) + (donation.shared ? '*' : '') : '';
-        const name = sharedNames.get(nameKey(layer.feature)) || donation?.name || (isFeesSet() ? layer.feature.properties.name : '');
+        const name = sharedNames.get(nameKey(layer.feature)) || donation?.name || (isSurveySet() ? 'Unnamed lot' : isFeesSet() ? layer.feature.properties.name : '');
         const wrappedName = name ? splitLotName(name) : null;
         const group = isFeesSet() ? feeGroup(layer.feature) : null;
-        const candidates = group ? [
+        const candidates = isSurveySet() ? [
+          { nameLines: name ? [name] : [], amount },
+          ...(wrappedName ? [{ nameLines: wrappedName, amount }] : [])
+        ] : group ? [
           { nameLines: [name, group.label], amount: percent.format(group.reference) },
           { nameLines: [...(wrappedName || [name]), ...(splitLotName(group.label) || [group.label])], amount: percent.format(group.reference) }
         ] : votingMode() && name ? [
@@ -8050,7 +8140,7 @@
           ...(wrappedName ? [{ nameLines: wrappedName, amount: '' }] : [])
         ] : [];
         let fitted = null;
-        for (const fontSize of group || votingMode() ? [13, 11, 9] : [13]) {
+        for (const fontSize of isSurveySet() || group || votingMode() ? [13, 11, 9] : [13]) {
           for (const candidate of candidates) {
             const size = labelSize(id, candidate.nameLines, candidate.amount, fontSize);
             if (size.width > width || size.height > height) continue;
@@ -8061,7 +8151,7 @@
         }
         // Keep names paired with fees or contribution asks and vote status at close zoom.
         // At close zoom allow the full label to extend beyond the lot boundary.
-        if (!fitted && (group || votingMode()) && map.getZoom() >= 18) {
+        if (!fitted && (isSurveySet() || group || votingMode()) && map.getZoom() >= 18) {
           const candidate = candidates[candidates.length - 1];
           fitted = { ...candidate, ...labelSize(id, candidate.nameLines, candidate.amount),
             center: findLabelCenter(layer.feature, 1, 1, bounds) || bounds.getCenter(), fontSize: 13 };
@@ -8126,12 +8216,13 @@
       const box = L.DomUtil.create('div', 'legend display-options collapsible map-views');
       const option = label => {
         const checked = label === barrierOnlyProposalLabel;
-        const enabled = allMapViewsEnabled || checked;
+        const enabled = allMapViewsEnabled || checked || label === surveyViewLabel;
         return `<label${enabled ? '' : ' class="inactive"'}><input type="radio" name="contribution-set" value="${escapeHtml(label)}"${checked ? ' checked' : ''}${enabled ? '' : ' disabled'}> ${escapeHtml(mapViewLabel(label))}</label>`;
       };
       box.innerHTML = '<h2>Map Views</h2>' + option('Barrier Purchase') +
         '<h3>Barrier Operations</h3>' +
         ['2023 Contributions', '2024 Contributions', '2025 Contributions'].map(option).join('') +
+        option(surveyViewLabel) +
         option(barrierOnlyProposalLabel) +
         '<h3>Barrier and Beach Operations</h3>' + option('2026 Contributions') + option('Funding Proposal') + option('Funding Proposal 2') +
         '<h3>Fees</h3>' + option('Fees Structure');
@@ -8656,6 +8747,11 @@
         refreshLotDisplays();
         renderContributors();
       }
+      if (isSurveySet()) {
+        restyleLots();
+        refreshLotDisplays();
+        renderContributors();
+      }
       if (ballotDialog.open) renderBallot();
       renderVotingPanel();
     }
@@ -8679,8 +8775,9 @@
           const keys = new Set(proposal.eligible.map(row => row.payerKey));
           if (Object.entries(votes).some(([key, vote]) => !keys.has(key) || !['yes', 'no'].includes(vote))) throw new Error('Invalid vote record');
         }
-        changed = !votingFeed || JSON.stringify([votingFeed.proposals, votingFeed.votes]) !==
-          JSON.stringify([payload.proposals, payload.votes]);
+        validateSurvey(payload);
+        changed = !votingFeed || JSON.stringify([votingFeed.proposals, votingFeed.votes, votingFeed.survey, votingFeed.features]) !==
+          JSON.stringify([payload.proposals, payload.votes, payload.survey, payload.features]);
         votingFeed = payload;
         votingError = '';
       } catch (error) { votingError = `Refresh failed: ${error.message}. ${votingFeed ? 'Showing the last loaded results.' : 'Results are unavailable.'}`; }
@@ -8688,6 +8785,7 @@
       // Updating the timestamp alone must not rebuild popups or interrupt a ballot.
       if (changed) redrawVoting();
       else renderVotingPanel();
+      if (isSurveySet()) renderContributors();
     };
     function finishVotingRequest() {
       clearTimeout(votingRequest?.timer);
@@ -8696,9 +8794,10 @@
       votingLoading = false;
     }
     function loadVotes() {
-      if (!votingUrl || votingLoading) return;
+      if (!votingUrl || votingLoading || surveySaving.size) return;
       votingLoading = true;
       renderVotingPanel();
+      if (isSurveySet()) renderContributors();
       const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const script = document.createElement('script');
       // Read public results without Google login cookies; multi-account redirects return HTML.
@@ -8708,6 +8807,7 @@
         finishVotingRequest();
         votingError = `Could not refresh votes. ${votingFeed ? 'Showing the last loaded results.' : 'Results are unavailable.'}`;
         renderVotingPanel();
+        if (isSurveySet()) renderContributors();
       };
       votingRequest = { id, script, timer: setTimeout(fail, 15000) };
       script.src = votingUrl + (votingUrl.includes('?') ? '&' : '?') + 'request=' + encodeURIComponent(id);
@@ -8981,7 +9081,10 @@
     }
     function selectContributionSet(label) {
       selectedContributionSet = label;
-      const state = isFeesSet() ? feeStructureState : isPendingSet() ? {
+      const state = isSurveySet() ? {
+        donations: new Map([...fundingProposals.get(barrierOnlyProposalLabel).donations].map(([id, row]) => [id, { ...row, amount: 0 }])),
+        contributors: [], ownerSummary: null, dataRefreshed: 'Shared survey', donationDataReady: true, donationPlaceholder: ''
+      } : isFeesSet() ? feeStructureState : isPendingSet() ? {
         donations: new Map(), contributors: null, ownerSummary: null,
         dataRefreshed: 'Pending', donationDataReady: false, donationPlaceholder: 'Pending'
       } : is2026Set() ? contributions2026 : isFullSet() ? activeProposal() : purchaseState;
@@ -8995,15 +9098,15 @@
         tag.textContent = 'Pending';
         title.append(' ', tag);
       }
-      refreshButton.hidden = !liveDonationsUrl || is2026Set() || isPendingSet() || isFullSet() || isFeesSet();
-      contributorsToggle.getContainer().hidden = isPendingSet();
+      refreshButton.hidden = !liveDonationsUrl || isSurveySet() || is2026Set() || isPendingSet() || isFullSet() || isFeesSet();
+      contributorsToggle.getContainer().hidden = isPendingSet() || isSurveySet();
       restyleLots();
       refreshLotDisplays();
       if (legend.getContainer()?.isConnected) { legend.remove(); legend.addTo(map); }
       showDonationStatus(dataRefreshed);
       renderContributors();
       renderVotingPanel();
-      if (isFullSet()) loadVotes();
+      if (isFullSet() || isSurveySet()) loadVotes();
     }
     let ownerBox;
     let contributorsBox;
@@ -9023,6 +9126,14 @@
       return `<div class="${className}"><span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span></div>`;
     }
     function renderContributors() {
+      if (ownerBox) ownerBox.classList.toggle('survey-summary', isSurveySet());
+      if (isSurveySet()) {
+        if (ownerBox) { ownerBox.hidden = false; ownerBox.innerHTML = surveySummaryHtml(); }
+        if (contributorsBox) contributorsBox.hidden = true;
+        if (allContributorsBox) allContributorsBox.hidden = true;
+        if (fundingBox) fundingBox.hidden = true;
+        return;
+      }
       if (isFeesSet()) {
         if (ownerBox) ownerBox.hidden = true;
         if (contributorsBox) contributorsBox.hidden = true;
@@ -9116,6 +9227,7 @@
     ownerControl.onAdd = () => {
       ownerBox = L.DomUtil.create('section', 'legend contributors collapsible');
       L.DomEvent.disableClickPropagation(ownerBox);
+      ownerBox.addEventListener('click', event => { if (event.target.closest('.survey-refresh')) { surveyError = ''; loadVotes(); } });
       renderContributors();
       return ownerBox;
     };
@@ -9189,7 +9301,7 @@
     const legend = L.control({position: 'bottomright'});
     legend.onAdd = () => {
       const box = L.DomUtil.create('div', 'legend');
-      box.innerHTML = isFeesSet() ? feeLegendHtml() : '<div><span class="swatch" style="width:40px;background:linear-gradient(to right,rgb(240,253,244),rgb(20,83,45))"></span>Green lot · amount (darker = higher; top 10% darkest)</div>' +
+      box.innerHTML = isSurveySet() ? '<div><span class="swatch" style="background:#16a34a"></span>YES</div><div><span class="swatch" style="background:#ef4444"></span>NO</div><small id="donation-status">Click a lot to switch YES / NO. Survey results are shared and saved.</small>' : isFeesSet() ? feeLegendHtml() : '<div><span class="swatch" style="width:40px;background:linear-gradient(to right,rgb(240,253,244),rgb(20,83,45))"></span>Green lot · amount (darker = higher; top 10% darkest)</div>' +
         '<div><span class="swatch" style="background:#ef4444"></span>Red lot · no amount or pending</div>' +
         '<div><span class="swatch" style="background:#93D7E8"></span>Blue · M&amp;M region</div>' +
         '<div><span class="swatch" style="background:#DB4436"></span>Red · Etapa I / impact line</div>' +
@@ -9297,7 +9409,7 @@
     selectContributionSet(barrierOnlyProposalLabel);
     void startSharedNames();
     loadLiveDonations();
-    setInterval(() => { if (isFullSet() && !voteSubmitting) loadVotes(); }, 30000);
+    setInterval(() => { if ((isFullSet() || isSurveySet()) && !voteSubmitting) loadVotes(); }, 30000);
   </script>
 </body>
 </html>

@@ -204,7 +204,7 @@ const activitySheet = { ...sheet, getLastRow: () => activityRows.length,
     };
   }
 };
-const book = { getSheetByName: name => name === 'Votes' ? (rows.length ? sheet : null) : (activityRows.length ? activitySheet : null),
+const book = { getSheetByName: name => name === 'Votes' ? (rows.length ? sheet : null) : name === 'Activity' ? (activityRows.length ? activitySheet : null) : null,
   insertSheet: name => name === 'Votes' ? sheet : activitySheet };
 const output = text => ({ text, setMimeType() { return this; } });
 const storage = vm.createContext({
@@ -422,13 +422,15 @@ assert.equal(run("mapViewLabel('Funding Proposal')"), '2027 Funding Proposal (Ba
 const optionStart = main.indexOf('const option = label =>');
 run(main.slice(optionStart, main.indexOf('box.innerHTML =', optionStart)));
 const viewKeys = ['Barrier Purchase', '2023 Contributions', '2024 Contributions', '2025 Contributions',
-  'Funding Proposal (Only Barrier)', '2026 Contributions', 'Funding Proposal', 'Funding Proposal 2', 'Fees Structure'];
+  'Funding Proposal (Only Barrier)', 'Funding Survey Results', '2026 Contributions', 'Funding Proposal', 'Funding Proposal 2', 'Fees Structure'];
 for (const key of viewKeys) {
   const rendered = run('option(' + JSON.stringify(key) + ')');
   assert.ok(rendered.includes('value="' + key + '"'));
   if (key === 'Funding Proposal (Only Barrier)') {
     assert.match(rendered, / checked/);
     assert.doesNotMatch(rendered, / disabled|class="inactive"/);
+  } else if (key === 'Funding Survey Results') {
+    assert.doesNotMatch(rendered, / disabled|class="inactive"| checked/);
   } else {
     assert.match(rendered, / disabled/);
     assert.match(rendered, /class="inactive"/);
@@ -465,3 +467,100 @@ console.log('View checks passed: Barrier Only selected, first-parameter URL swit
 assert.equal(vm.runInNewContext(block('let votingResultsVisible', 'const voteFor') + '\nvotingMode();',
   { isFullSet: () => true }), true);
 console.log('Startup check passed: voting results are visible by default.');
+
+// Survey toggles share one state per unique voting lot, without touching funding ballots.
+(async () => {
+  context.selectedContributionSet = 'Funding Survey Results';
+  context.votingFeed.features = { ...context.votingFeed.features, fundingSurvey: true };
+  context.votingFeed.survey = { ok: true, results: {}, updatedAt: null };
+  context.votingLoading = false;
+  context.votingError = '';
+  context.donations = run('fundingProposals.get(barrierOnlyProposalLabel).donations');
+  run(block('function contributorRow', 'function renderContributors'));
+  const total = run('surveyTally().total');
+  assert.equal(total, 166);
+  assert.equal(run('surveyTally().no'), total);
+  assert.equal(run('surveyTally().yes'), 0);
+  assert.match(run('surveySummaryHtml()'), /NO<\/span><span>166 \(100%\)/);
+  const financialVotes = JSON.stringify(context.votingFeed.votes);
+  const requests = [];
+  let refreshes = 0;
+  context.renderContributors = () => {};
+  context.loadVotes = () => { refreshes++; };
+  context.postVotingData = async data => {
+    requests.push(JSON.parse(JSON.stringify(data)));
+    return { ok: true, survey: { payer: data.payer, result: data.result } };
+  };
+  context.surveyFeature = run("lotFeatures.find(f => surveyKey(f)==='lot:F25')");
+  assert.equal(run('lotStyle(surveyFeature).fillColor'), '#ef4444');
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(run("surveyResult('lot:F25')"), 'yes');
+  assert.equal(run('lotStyle(surveyFeature).fillColor'), '#16a34a');
+  assert.equal(run('surveyTally().yes'), 1);
+  assert.equal(run('surveyTally().no'), total - 1);
+  assert.ok(run('surveySummaryHtml()').includes(`1 (${run('percent.format(1 / surveyTally().total)')})`));
+  assert.equal(requests[0].action, 'survey');
+  assert.equal(refreshes, 1);
+
+  // All three label fields survive narrow lots at close zoom, regardless of Show Lot Numbers.
+  context.showLotNumbers = false;
+  for (const narrow of [false, true]) {
+    context.labelLayer = { feature: context.surveyFeature, getBounds: () => ({
+      getNorthWest: () => ({ x: 0, y: 0 }), getSouthEast: () => ({ x: narrow ? 5 : 1000, y: narrow ? 5 : 500 }),
+      getCenter: () => ({ lat: 0, lng: 0 })
+    }) };
+    run('updateLotLabels()');
+    const rendered = context.labelMarkers[0].options.icon.html;
+    assert.match(rendered, /Lot F25/);
+    assert.match(rendered, /class="lot-name"/);
+    assert.match(rendered, /Survey result: YES/);
+    assert.doesNotMatch(rendered, /\$/);
+  }
+  context.feature = context.surveyFeature;
+  run(block('function renderFeature(feature, layer)', 'function bindFeature(feature, layer)'));
+  run('renderFeature(feature, layer)');
+  assert.match(context.tooltip, /Survey result: YES/);
+  assert.doesNotMatch(context.tooltip, /\$/);
+
+  // Failure leaves the last confirmed state visible; retry reuses the change ID.
+  context.postVotingData = async data => { requests.push({ ...data }); throw new Error('Network failed'); };
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(run("surveyResult('lot:F25')"), 'yes');
+  assert.match(run('surveySummaryHtml()'), /Could not confirm/);
+  const failedId = requests.at(-1).changeId;
+  context.postVotingData = async data => { requests.push({ ...data }); return { ok: true, survey: { payer: data.payer, result: data.result } }; };
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(requests.at(-1).changeId, failedId);
+  assert.equal(run("surveyResult('lot:F25')"), 'no');
+  const duplicateFeatures = run("lotFeatures.filter(f => surveyKey(f)==='lot:H30')");
+  assert.ok(duplicateFeatures.length > 1);
+  context.surveyFeature = duplicateFeatures[0];
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(run('surveyTally().yes'), 1);
+  for (const feature of duplicateFeatures) {
+    context.surveyFeature = feature;
+    assert.equal(run('lotStyle(surveyFeature).fillColor'), '#16a34a');
+  }
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(run('surveyTally().yes'), 0);
+
+  // Repeated clicks while the first save is in flight submit only one change.
+  let complete;
+  context.postVotingData = data => { requests.push({ ...data }); return new Promise(resolve => { complete = () => resolve({ ok: true, survey: { payer: data.payer, result: data.result } }); }); };
+  const before = requests.length;
+  const saving = run('toggleSurvey(surveyFeature)');
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(requests.length, before + 1);
+  complete();
+  await saving;
+  assert.equal(JSON.stringify(context.votingFeed.votes), financialVotes);
+  context.surveyFeature = { id: 'park', properties: { layer: 'Akumal Norte property Lots', name: 'Parque Bush' } };
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(requests.length, before + 1);
+  context.votingFeed.features.fundingSurvey = false;
+  context.surveyFeature = duplicateFeatures[0];
+  await run('toggleSurvey(surveyFeature)');
+  assert.equal(requests.length, before + 1);
+  assert.match(run('surveySummaryHtml()'), /Not loaded/);
+  console.log('Survey checks passed: 166 unique lots, NO defaults, shared saves, duplicate outlines, complete labels, percentages, retries, concurrent clicks, parks, and separate funding votes.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -4,7 +4,7 @@ An interactive local viewer and GeoJSON extraction of the [2025 Mapa de Lotes de
 
 Public viewer: <https://alexmalison.github.io/akumal-norte-map-viewer/>. Source repository: <https://github.com/alexmalison/akumal-norte-map-viewer>.
 
-The page opens in **2027 Funding Proposal (Barrier Only)** by default. It is the only enabled Map Views option; all other views remain listed but are disabled and gray. To enable all views for a visit, make `$$$` the first query parameter: https://alexmalison.github.io/akumal-norte-map-viewer/?$$$. The encoded form `?%24%24%24` also works. Later query parameters do not enable views, and this setting is not saved between visits. The other main proposal is labeled **2027 Funding Proposal (Barrier and Beach Cleaning)**. These display names retain the original internal proposal keys, browser settings, and existing votes, so no Apps Script deployment or vote migration is required for the rename.
+The page opens in **2027 Funding Proposal (Barrier Only)** by default. **Funding Survey Results** is also enabled under **Barrier Operations**; all other views remain listed but are disabled and gray. To enable all views for a visit, make `$$$` the first query parameter: https://alexmalison.github.io/akumal-norte-map-viewer/?$$$. The encoded form `?%24%24%24` also works. Later query parameters do not enable views, and this setting is not saved between visits. The other main proposal is labeled **2027 Funding Proposal (Barrier and Beach Cleaning)**. These display names retain the original internal proposal keys, browser settings, and existing votes, so no Apps Script deployment or vote migration is required for the rename.
 
 The disabled **Fees Structure** view colors each lot by its Fees System 3 category and shows the lot name, category, and relative fee percentage as you zoom in. Percentages are relative to a Bay Building High Impact Zone fee (100%); the reference structure includes lot-specific overrides and is independent of proposal settings and voting. A color key is shown beside the map when that view is enabled.
 
@@ -35,6 +35,18 @@ The **Browse lots & contributors** button at the lower left opens a scrollable l
 The contributor and Funding boxes scroll together as one column, so the Funding box remains reachable on smaller screens. On mobile, open **Contributors** to scroll that column. Choosing a contribution radio option closes the mobile **Options** panel.
 
 ## View the map
+
+### Funding Survey Results
+
+Select **Funding Survey Results** under **Barrier Operations**. It uses the same lot geometry, map navigation, shared property names, lot browser, and label fitting as the historical contribution maps. Labels show the property name, lot code, and **Survey result: YES/NO** as you zoom in; lot codes remain visible in this view regardless of the Show Lot Numbers checkbox. Every survey lot starts at **NO** (red). Clicking a lot, or its entry in Browse lots & contributors, saves the opposite result; **YES** lots are green. No representative name, email, or funding ballot is involved.
+
+The left-hand summary shows **YES**, **NO**, and **Total lots**, with each percentage measured against all **166 unique survey lots**. A lot drawn more than once has one shared result and counts once. Individually divided lots count separately, and the two parks are excluded. The summary remains visible on mobile. **Refresh** reloads shared results; results also refresh every 30 seconds while this view is selected.
+
+Results are shared across visitors and browsers through the existing voting Apps Script and workbook. A separate **Funding Survey Results** tab is created on the first successful change, with **Timestamp UTC**, **Lot key**, **Survey result**, and **Change ID** columns. Changes append to the history and the latest result for a lot wins. Retrying an identical change ID does not duplicate a row or override a later change. Survey results never modify funding ballots, contribution commitments, fees, budgets, or the Votes/Activity tabs. Anyone using the map can change a survey result under the honor system.
+
+To activate shared storage, install the updated `apps_script/voting/Code.gs` in the **existing** Apps Script project and deploy a new version of its current web app. Preserve all live `PROPOSALS` settings and `VOTING_SPREADSHEET_ID`; do not use the source setup defaults to overwrite live budgets. No initialization, new permissions, or new workbook is required. The result feed must advertise `features.fundingSurvey: true`. Until shared survey data loads, the map shows **Not loaded** and gray lots and prevents changes; it never treats an unavailable feed as a saved all-NO survey. A failed save retains the last confirmed result and offers refresh/retry.
+
+`node validation/voting.test.cjs` checks survey labels, percentages, duplicates, click handling, and failure/retry behavior. `node validation/voting-follow-up.test.cjs` checks the separate spreadsheet history and its isolation from funding ballots.
 
 ### Honor-system proposal voting
 
