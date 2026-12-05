@@ -7345,6 +7345,7 @@
     const isFullSet = () => selectedContributionSet.startsWith('Funding Proposal');
     const votingUrl = document.querySelector('meta[name="voting-url"]').content;
     const allMapViewsEnabled = allViewsRequested(window.location.search);
+    const surveyMode = surveyRequested(window.location.search);
     let votingResultsVisible = true;
     let votingPanelMinimized = true;
     let votingShortfallVisible = true;
@@ -7357,6 +7358,7 @@
     const voteLabel = vote => ({ yes: 'Yes', no: 'No', pending: 'Pending vote' })[vote];
     const barrierOnlyProposalLabel = 'Funding Proposal (Only Barrier)';
     const surveyViewLabel = 'Funding Survey Results';
+    const initialMapView = surveyMode ? surveyViewLabel : barrierOnlyProposalLabel;
     const isSurveySet = () => selectedContributionSet === surveyViewLabel;
     const surveySaving = new Set();
     const surveyRetries = new Map();
@@ -7434,6 +7436,9 @@
       'Funding Proposal': '2027 Funding Proposal (Barrier and Beach Cleaning)'
     };
     const mapViewLabel = label => mapViewNames[label] || label;
+    function surveyRequested(search) {
+      return new URLSearchParams(search).has('survey');
+    }
     function allViewsRequested(search) {
       const firstParameter = search.replace(/^\?/, '').split('&')[0];
       return new URLSearchParams(firstParameter).keys().next().value === '$$$';
@@ -7641,6 +7646,7 @@
     }
     const contributorsToggle = panelToggleControl('topleft', 'Contributors', 'panels-open');
     const optionsToggle = panelToggleControl('topright', 'Map Views', 'options-open');
+    if (surveyMode) optionsToggle.getContainer().style.display = 'none';
     const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
       maxNativeZoom: 17,
       maxZoom: 20,
@@ -8214,9 +8220,11 @@
     const contributionSets = L.control({ position: 'topright' });
     contributionSets.onAdd = () => {
       const box = L.DomUtil.create('div', 'legend display-options collapsible map-views');
+      if (surveyMode) box.style.display = 'none';
       const option = label => {
-        const checked = label === barrierOnlyProposalLabel;
-        const enabled = allMapViewsEnabled || checked || label === surveyViewLabel;
+        if (label === surveyViewLabel && !surveyMode) return '';
+        const checked = label === initialMapView;
+        const enabled = allMapViewsEnabled || checked;
         return `<label${enabled ? '' : ' class="inactive"'}><input type="radio" name="contribution-set" value="${escapeHtml(label)}"${checked ? ' checked' : ''}${enabled ? '' : ' disabled'}> ${escapeHtml(mapViewLabel(label))}</label>`;
       };
       box.innerHTML = '<h2>Map Views</h2>' + option('Barrier Purchase') +
@@ -9406,7 +9414,7 @@
     overviewZoom = map.getZoom();
     map.setMinZoom(map.getZoom());
     map.setMaxBounds(map.getBounds().pad(0.15));
-    selectContributionSet(barrierOnlyProposalLabel);
+    selectContributionSet(initialMapView);
     void startSharedNames();
     loadLiveDonations();
     setInterval(() => { if ((isFullSet() || isSurveySet()) && !voteSubmitting) loadVotes(); }, 30000);

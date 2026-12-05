@@ -16,7 +16,7 @@ const context = vm.createContext({
   document: { getElementById: id => ({ textContent: data[id] }) },
   localStorage: { getItem: () => null, setItem: () => {} },
   selectedContributionSet: 'Funding Proposal', votingResultsVisible: false,
-  votingShortfallVisible: false, votingFeed: null, allMapViewsEnabled: false, URLSearchParams
+  votingShortfallVisible: false, votingFeed: null, allMapViewsEnabled: false, surveyMode: false, URLSearchParams
 });
 const run = code => vm.runInContext(code, context);
 run(block('const voteFor =', '// Each entry'));
@@ -425,12 +425,14 @@ const viewKeys = ['Barrier Purchase', '2023 Contributions', '2024 Contributions'
   'Funding Proposal (Only Barrier)', 'Funding Survey Results', '2026 Contributions', 'Funding Proposal', 'Funding Proposal 2', 'Fees Structure'];
 for (const key of viewKeys) {
   const rendered = run('option(' + JSON.stringify(key) + ')');
+  if (key === 'Funding Survey Results') {
+    assert.equal(rendered, '');
+    continue;
+  }
   assert.ok(rendered.includes('value="' + key + '"'));
   if (key === 'Funding Proposal (Only Barrier)') {
     assert.match(rendered, / checked/);
     assert.doesNotMatch(rendered, / disabled|class="inactive"/);
-  } else if (key === 'Funding Survey Results') {
-    assert.doesNotMatch(rendered, / disabled|class="inactive"| checked/);
   } else {
     assert.match(rendered, / disabled/);
     assert.match(rendered, /class="inactive"/);
@@ -443,10 +445,30 @@ for (const search of ['?$$$', '?$$$&view=all', '?%24%24%24', '?$$$=1']) {
 for (const search of ['', '?view=all', '?view=all&$$$', '?view=$$$', '?$$$$', '?&$$$', '?$$$extra']) {
   assert.equal(run('allViewsRequested(' + JSON.stringify(search) + ')'), false, search);
 }
+for (const search of ['?survey', '?survey=', '?survey=1', '?$$$&survey', '?x=1&survey', '?%73urvey']) {
+  assert.equal(run('surveyRequested(' + JSON.stringify(search) + ')'), true, search);
+}
+for (const search of ['', '?$$$', '?Survey', '?surveyExtra', '?view=survey']) {
+  assert.equal(run('surveyRequested(' + JSON.stringify(search) + ')'), false, search);
+}
+const surveyContext = vm.createContext({ surveyMode: true, allMapViewsEnabled: false, URLSearchParams,
+  escapeHtml: context.escapeHtml });
+vm.runInContext(block('const voteFor =', '// Each entry') +
+  main.slice(optionStart, main.indexOf('box.innerHTML =', optionStart)), surveyContext);
+assert.equal(vm.runInContext('initialMapView', surveyContext), 'Funding Survey Results');
+assert.match(vm.runInContext('option(surveyViewLabel)', surveyContext), / checked/);
+assert.match(vm.runInContext('option(barrierOnlyProposalLabel)', surveyContext), / disabled/);
+assert.match(main, /if \(surveyMode\) box\.style\.display = 'none'/);
+assert.match(main, /if \(surveyMode\) optionsToggle\.getContainer\(\)\.style\.display = 'none'/);
+assert.match(main, /selectContributionSet\(initialMapView\);/);
 context.allMapViewsEnabled = true;
 let checkedViews = 0;
 for (const key of viewKeys) {
   const rendered = run('option(' + JSON.stringify(key) + ')');
+  if (key === 'Funding Survey Results') {
+    assert.equal(rendered, '');
+    continue;
+  }
   assert.doesNotMatch(rendered, / disabled|class="inactive"/);
   if (rendered.includes(' checked')) {
     checkedViews++;
