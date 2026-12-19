@@ -8268,7 +8268,7 @@
           fillColor: color, fillOpacity: 1
         }).bindTooltip(`${escapeHtml(label)} · ${escapeHtml(name)}`));
       const controlLabel = `<span class="anchor-swatch" style="background:${color}" aria-hidden="true"></span> ${escapeHtml(label)}`;
-      return { controlLabel, layer: L.featureGroup(markers).addTo(map) };
+      return { controlLabel, layer: L.featureGroup(markers) };
     });
     const overlayControls = { Lots: lots, ...Object.fromEntries(
       anchorOverlays.map(({ controlLabel, layer }) => [controlLabel, layer])

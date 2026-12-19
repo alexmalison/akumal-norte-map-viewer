@@ -10,7 +10,7 @@ The disabled **Fees Structure** view colors each lot by its Fees System 3 catego
 
 The extraction contains 157 lot features and 9 larger region features (165 polygons and one line). Each feature retains the map name, description, layer, feature ID, and style color. Coordinates are WGS84 longitude/latitude in GeoJSON order.
 
-Every map view shows blue HMB Barrier Anchors and red Extension Anchors from the [HMB anchor map](https://www.google.com/maps/d/viewer?mid=1zK8bD0z9gLEyqiBr8nbf0XvWex69kWg). Use the layers menu to toggle either set of dots.
+Use the layers menu in any map view to show the blue HMB Barrier Anchors or red Extension Anchors from the [HMB anchor map](https://www.google.com/maps/d/viewer?mid=1zK8bD0z9gLEyqiBr8nbf0XvWex69kWg). Both layers start off.
 
 ## Donation overlay
 
