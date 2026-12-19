@@ -10,6 +10,8 @@ The disabled **Fees Structure** view colors each lot by its Fees System 3 catego
 
 The extraction contains 157 lot features and 9 larger region features (165 polygons and one line). Each feature retains the map name, description, layer, feature ID, and style color. Coordinates are WGS84 longitude/latitude in GeoJSON order.
 
+Every map view shows blue HMB Barrier Anchors and red Extension Anchors from the [HMB anchor map](https://www.google.com/maps/d/viewer?mid=1zK8bD0z9gLEyqiBr8nbf0XvWex69kWg). Use the layers menu to toggle either set of dots.
+
 ## Donation overlay
 
 The viewer uses the [Akumal Norte Stakeholders workbook's Detail tab](https://docs.google.com/spreadsheets/d/1tbXRKF9f5TPvFh1nFQn1krqEmt3d2AQQxU6EMzerx7Q/edit). It uses **Stakeholder Name**, **Donated**, and **S-N Sequence**, totals all records for each mapped lot, and embeds only names, amounts, and lot codes in the public page. Unit rows for condo properties are included. Where a sheet lot code covers different properties, such as The Reef and La Bahia under G46, records are separated by their Detail names.
